@@ -71,7 +71,7 @@ class FileMonitor: ObservableObject {
         isMonitoring = false
     }
     
-    private func handleEvents(numEvents: Int, eventPaths: UnsafeMutableRawPointer, eventFlags: UnsafeMutablePointer<FSEventStreamEventFlags>, eventIds: UnsafeMutablePointer<FSEventStreamEventId>) {
+    private func handleEvents(numEvents: Int, eventPaths: UnsafeMutableRawPointer, eventFlags: UnsafePointer<FSEventStreamEventFlags>, eventIds: UnsafePointer<FSEventStreamEventId>) {
         let paths = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue() as! [String]
         
         eventQueue.async(flags: .barrier) { [weak self] in
