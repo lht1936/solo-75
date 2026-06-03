@@ -159,7 +159,7 @@ struct TimelineView: View {
 struct FileChangeRow: View {
     let change: FileChange
     
-    private var timeFormatter: DateFormatter = {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         return formatter
@@ -209,7 +209,7 @@ struct FileChangeRow: View {
             
             Spacer()
             
-            Text(timeFormatter.string(from: change.timestamp))
+            Text(Self.timeFormatter.string(from: change.timestamp))
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .monospacedDigit()
