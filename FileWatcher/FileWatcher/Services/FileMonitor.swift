@@ -10,7 +10,6 @@ class FileMonitor: ObservableObject {
     
     private var stream: FSEventStreamRef?
     private var lastEventId: FSEventStreamEventId = FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
-    private let eventQueue = DispatchQueue(label: "com.filewatcher.eventQueue", attributes: .concurrent)
     
     var filteredChanges: [FileChange] {
         guard let filterType = filterType, !filterType.isEmpty else {
@@ -35,17 +34,41 @@ class FileMonitor: ObservableObject {
         var contextStruct = FSEventStreamContext(
             version: 0,
             info: context,
-            retain: nil,
-            release: nil,
+            retain: { pointer -> UnsafeRawPointer? in
+                guard let pointer = pointer else { return nil }
+                let unmanaged = Unmanaged<FileMonitor>.fromOpaque(pointer)
+                _ = unmanaged.retain()
+                return UnsafeRawPointer(pointer)
+            },
+            release: { pointer in
+                guard let pointer = pointer else { return }
+                let unmanaged = Unmanaged<FileMonitor>.fromOpaque(pointer)
+                unmanaged.release()
+            },
             copyDescription: nil
         )
         
         guard let stream = FSEventStreamCreate(
             kCFAllocatorDefault,
             { (streamRef, clientCallBackInfo, numEvents, eventPaths, eventFlags, eventIds) in
-                guard let info = clientCallBackInfo else { return }
+                guard let info = clientCallBackInfo, numEvents > 0 else { return }
+                
                 let monitor = Unmanaged<FileMonitor>.fromOpaque(info).takeUnretainedValue()
-                monitor.handleEvents(numEvents: numEvents, eventPaths: eventPaths, eventFlags: eventFlags, eventIds: eventIds)
+                
+                let paths = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue() as! [String]
+                var events: [(String, FSEventStreamEventFlags)] = []
+                events.reserveCapacity(numEvents)
+                
+                for i in 0..<numEvents {
+                    let flags = eventFlags[i]
+                    let path = paths[i]
+                    events.append((path, flags))
+                }
+                
+                DispatchQueue.main.async { [weak monitor] in
+                    guard let monitor = monitor else { return }
+                    monitor.processEvents(events)
+                }
             },
             &contextStruct,
             pathsToWatch,
@@ -71,40 +94,33 @@ class FileMonitor: ObservableObject {
         isMonitoring = false
     }
     
-    private func handleEvents(numEvents: Int, eventPaths: UnsafeMutableRawPointer, eventFlags: UnsafePointer<FSEventStreamEventFlags>, eventIds: UnsafePointer<FSEventStreamEventId>) {
-        let paths = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue() as! [String]
+    private func processEvents(_ events: [(String, FSEventStreamEventFlags)]) {
+        var newChanges: [FileChange] = []
         
-        eventQueue.async(flags: .barrier) { [weak self] in
-            guard let self = self else { return }
+        for (path, flags) in events {
+            let changeType: FileChangeType?
             
-            for i in 0..<numEvents {
-                let flags = eventFlags[i]
-                let path = paths[i]
-                
-                let changeType: FileChangeType?
-                
-                if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed)) != 0 {
-                    changeType = .renamed
-                } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved)) != 0 {
-                    changeType = .deleted
-                } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated)) != 0 {
-                    changeType = .created
-                } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemModified)) != 0 {
-                    changeType = .modified
-                } else {
-                    continue
-                }
-                
-                if let changeType = changeType {
-                    let change = FileChange(type: changeType, path: path)
-                    
-                    DispatchQueue.main.async {
-                        self.fileChanges.insert(change, at: 0)
-                        if self.fileChanges.count > 1000 {
-                            self.fileChanges.removeLast()
-                        }
-                    }
-                }
+            if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRenamed)) != 0 {
+                changeType = .renamed
+            } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved)) != 0 {
+                changeType = .deleted
+            } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated)) != 0 {
+                changeType = .created
+            } else if (flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemModified)) != 0 {
+                changeType = .modified
+            } else {
+                continue
+            }
+            
+            if let changeType = changeType {
+                newChanges.append(FileChange(type: changeType, path: path))
+            }
+        }
+        
+        if !newChanges.isEmpty {
+            fileChanges.insert(contentsOf: newChanges, at: 0)
+            if fileChanges.count > 1000 {
+                fileChanges.removeLast(fileChanges.count - 1000)
             }
         }
     }
